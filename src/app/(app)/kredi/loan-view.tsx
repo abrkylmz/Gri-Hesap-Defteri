@@ -8,10 +8,14 @@ import { addMonths, dateInMonth, dayMonthShort, dayOf, monthLabel, monthOf } fro
 import {
   annualCostRate,
   annuitySchedule,
+  defaultPayoffFeePct,
   dueDates,
+  earlyPayoff,
   fixedSchedule,
   LOAN_TYPES,
+  remainingBalances,
   type LoanType,
+  type Payoff,
   type Schedule,
 } from "@/lib/loan";
 import { moneyParts, toMinor } from "@/lib/money";
@@ -75,9 +79,7 @@ export function LoanView({ loans, installments }: { loans: LoanSummary[]; instal
       {loans.length > 0 && <LoanList loans={loans} onOpen={detail.show} />}
       <Calculator onAdd={sheet.show} />
 
-      {sheet.item && (
-        <AddLoanSheet plan={sheet.item} open={sheet.open} onClose={sheet.close} onExited={sheet.exited} />
-      )}
+      {sheet.item && <AddLoanSheet plan={sheet.item} open={sheet.open} onClose={sheet.close} onExited={sheet.exited} />}
       {detailLoan && (
         <LoanDetail
           loan={detailLoan}
@@ -139,7 +141,10 @@ function LoanList({ loans, onOpen }: { loans: LoanSummary[]; onOpen: (id: string
                   <span className="num">{pctFmt.format(progress)}</span>
                 </div>
                 <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-2">
-                  <div className="h-full rounded-full bg-income-fill transition-[width]" style={{ width: `${progress * 100}%` }} />
+                  <div
+                    className="h-full rounded-full bg-income-fill transition-[width]"
+                    style={{ width: `${progress * 100}%` }}
+                  />
                 </div>
               </div>
 
@@ -183,7 +188,10 @@ function LoanList({ loans, onOpen }: { loans: LoanSummary[]; onOpen: (id: string
                   onConfirm={() =>
                     startTransition(async () => {
                       const res = await deleteLoan(l.id);
-                      toast(res.ok ? "Kredi silindi · ödenen taksitler defterde kaldı" : res.error, res.ok ? "default" : "error");
+                      toast(
+                        res.ok ? "Kredi silindi · ödenen taksitler defterde kaldı" : res.error,
+                        res.ok ? "default" : "error",
+                      );
                     })
                   }
                 >
@@ -211,6 +219,9 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
   const [kkdf, setKkdf] = useState(String(LOAN_TYPES.ihtiyac.kkdf));
   const [bsmv, setBsmv] = useState(String(LOAN_TYPES.ihtiyac.bsmv));
   const [showAll, setShowAll] = useState(false);
+  // Erken kapatma: kaçıncı taksitten sonra (null: vadenin ortası) ve elle girilen ücret (boş: otomatik)
+  const [payoffAt, setPayoffAt] = useState<number | null>(null);
+  const [feeInput, setFeeInput] = useState("");
 
   const chooseType = (t: LoanType) => {
     setType(t);
@@ -232,6 +243,19 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
   }, [mode, p, r, n, inst, kk, bs]);
 
   const rows = schedule ? (showAll ? schedule.rows : schedule.rows.slice(0, 12)) : [];
+  const balances = useMemo(
+    () => (schedule ? remainingBalances(schedule, p, mode === "rate") : null),
+    [schedule, p, mode],
+  );
+  const feeOverride = parseRate(feeInput);
+  const feeFor = (afterNo: number) => feeOverride ?? defaultPayoffFeePct(type, (n ?? 0) - afterNo);
+  // "Kapatma" sütunu: Kalan ile aynı olmadığında (ücret var ya da taksiti bilinen plan)
+  const showPayoffCol =
+    !!balances &&
+    !!p &&
+    (mode === "installment" || ((n ?? 0) > 0 && [...Array(n ?? 0).keys()].some((i) => feeFor(i + 1) > 0)));
+  const payoffNo = n ? Math.min(payoffAt ?? Math.floor(n / 2), n - 1) : 0;
+  const payoff = schedule && balances && p ? earlyPayoff(schedule, balances, p, payoffNo, feeFor(payoffNo)) : null;
   const big = schedule ? moneyParts(schedule.installment, currency) : null;
 
   return (
@@ -324,10 +348,20 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
               </summary>
               <div className="mt-3 grid grid-cols-2 gap-3">
                 <Field label="KKDF (%)">
-                  <input className="input num" inputMode="decimal" value={kkdf} onChange={(e) => setKkdf(e.target.value)} />
+                  <input
+                    className="input num"
+                    inputMode="decimal"
+                    value={kkdf}
+                    onChange={(e) => setKkdf(e.target.value)}
+                  />
                 </Field>
                 <Field label="BSMV (%)">
-                  <input className="input num" inputMode="decimal" value={bsmv} onChange={(e) => setBsmv(e.target.value)} />
+                  <input
+                    className="input num"
+                    inputMode="decimal"
+                    value={bsmv}
+                    onChange={(e) => setBsmv(e.target.value)}
+                  />
                 </Field>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-ink-3">
@@ -351,7 +385,9 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
               <div>
                 <p className="eyebrow">Aylık taksit</p>
                 <p className="mt-2 flex items-start font-serif text-[clamp(3rem,12vw,5.5rem)] leading-[0.85] tracking-[-0.03em]">
-                  <span className="mr-[0.04em] mt-[0.08em] font-sans text-[0.3em] font-light text-ink-3">{big.symbol}</span>
+                  <span className="mr-[0.04em] mt-[0.08em] font-sans text-[0.3em] font-light text-ink-3">
+                    {big.symbol}
+                  </span>
                   <span className="italic">{big.int}</span>
                   <span className="num ml-[0.06em] mt-[0.1em] text-[0.26em] not-italic text-ink-3">,{big.frac}</span>
                 </p>
@@ -366,7 +402,11 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
                   {mode === "installment" && !p ? (
                     <span className="text-ink-3">—</span>
                   ) : (
-                    <Money minor={mode === "rate" ? schedule.totalInterest : schedule.totalCost} currency={currency} className="text-expense" />
+                    <Money
+                      minor={mode === "rate" ? schedule.totalInterest : schedule.totalCost}
+                      currency={currency}
+                      className="text-expense"
+                    />
                   )}
                 </Stat>
                 {mode === "rate" && (
@@ -400,6 +440,20 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
                 <Plus size={18} /> Bu krediyi deftere ekle
               </button>
 
+              {/* Erken kapatma */}
+              {n && n > 1 ? (
+                <PayoffCard
+                  payoff={payoff}
+                  months={n}
+                  type={type}
+                  onChange={setPayoffAt}
+                  feeInput={feeInput}
+                  onFeeInput={setFeeInput}
+                  feePct={feeFor(payoffNo)}
+                  feeInvalid={feeInput !== "" && feeOverride === null}
+                />
+              ) : null}
+
               {/* Ödeme planı */}
               <div className="card overflow-hidden p-0">
                 <div className="overflow-x-auto">
@@ -416,11 +470,26 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
                             <th className="px-2 py-2.5 font-medium">Kalan</th>
                           </>
                         )}
+                        {showPayoffCol ? (
+                          <th
+                            className="px-2 py-2.5 font-medium"
+                            title="Bu taksitten sonra kapatmak için ödenecek tutar"
+                          >
+                            Kapatma
+                          </th>
+                        ) : null}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
                       {rows.map((row) => (
-                        <tr key={row.no}>
+                        <tr
+                          key={row.no}
+                          onClick={balances && p && row.no < (n ?? 0) ? () => setPayoffAt(row.no) : undefined}
+                          className={cn(
+                            !!balances && !!p && row.no < (n ?? 0) && "cursor-pointer hover:bg-surface-2/60",
+                            payoff && row.no === payoffNo && "bg-income-fill/15",
+                          )}
+                        >
                           <td className="px-2 py-2 text-left text-ink-3">{row.no}</td>
                           <td className="px-2 py-2 font-medium">{minorToInput2(row.payment)}</td>
                           {mode === "rate" && (
@@ -431,6 +500,15 @@ function Calculator({ onAdd }: { onAdd: (plan: Plan) => void }) {
                               <td className="px-2 py-2 text-ink-3">{minorToInput2(row.remaining)}</td>
                             </>
                           )}
+                          {showPayoffCol ? (
+                            <td className="px-2 py-2 text-ink-2">
+                              {row.no < (n ?? 0)
+                                ? minorToInput2(
+                                    balances[row.no - 1]! + Math.round((balances[row.no - 1]! * feeFor(row.no)) / 100),
+                                  )
+                                : "—"}
+                            </td>
+                          ) : null}
                         </tr>
                       ))}
                     </tbody>
@@ -478,6 +556,115 @@ function MoneyInput({
       />
       <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-ink-3">{currency}</span>
     </div>
+  );
+}
+
+/** Erken kapatma: seçilen taksitten sonra kapatmanın tutarı ve kazancı. */
+function PayoffCard({
+  payoff,
+  months,
+  type,
+  onChange,
+  feeInput,
+  onFeeInput,
+  feePct,
+  feeInvalid,
+}: {
+  payoff: Payoff | null;
+  months: number;
+  type: LoanType;
+  onChange: (afterNo: number) => void;
+  feeInput: string;
+  onFeeInput: (v: string) => void;
+  feePct: number;
+  feeInvalid: boolean;
+}) {
+  const { currency } = useApp();
+  return (
+    <section className="card space-y-4 p-5" aria-label="Erken kapatma">
+      <div>
+        <h3 className="font-medium">Erken kapatma</h3>
+        <p className="mt-0.5 text-xs text-ink-3">
+          Krediyi vadesinden önce kapatırsan bankaya ödeyeceğin tutar. Kalan taksitlerdeki faiz ve vergi ödenmez.
+        </p>
+      </div>
+      {!payoff ? (
+        <p className="rounded-2xl bg-surface-2/60 px-4 py-3 text-sm text-ink-2">
+          Erken kapatma tutarını görmek için kredi tutarını da gir.
+        </p>
+      ) : (
+        <>
+          <div>
+            <div className="flex items-baseline justify-between gap-2 text-sm">
+              <label htmlFor="payoff-at" className="text-ink-2">
+                {payoff.afterNo === 0 ? (
+                  "Hiç taksit ödemeden"
+                ) : (
+                  <>
+                    <strong className="num text-ink">{payoff.afterNo}.</strong> taksitten sonra
+                  </>
+                )}
+              </label>
+              <span className="num text-xs text-ink-3">{months - payoff.afterNo} taksit kalıyor</span>
+            </div>
+            <input
+              id="payoff-at"
+              type="range"
+              min={0}
+              max={months - 1}
+              value={payoff.afterNo}
+              onChange={(e) => onChange(Number(e.target.value))}
+              className="mt-2 w-full accent-[var(--ink)]"
+            />
+          </div>
+          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <div className="col-span-2 sm:col-span-1">
+              <dt className="eyebrow">Kapatma tutarı</dt>
+              <dd className="mt-1.5 text-xl font-semibold">
+                <Money minor={payoff.total} currency={currency} />
+              </dd>
+            </div>
+            <Stat label="Kalan taksitler">
+              <Money minor={payoff.remainingPayments} currency={currency} className="text-ink-3 line-through" />
+            </Stat>
+            <Stat label="Kazanç">
+              <Money minor={payoff.saving} currency={currency} className="text-income" />
+            </Stat>
+          </dl>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-3 text-xs text-ink-3">
+            <span>
+              Kalan anapara <Money minor={payoff.principal} currency={currency} className="text-ink-2" />
+              {payoff.fee > 0 && (
+                <>
+                  {" "}
+                  + ücret <Money minor={payoff.fee} currency={currency} className="text-ink-2" />
+                </>
+              )}
+            </span>
+            <label className="ml-auto flex items-center gap-1.5">
+              Erken kapatma ücreti %
+              <input
+                className={cn("input num h-8 w-16 px-2 text-xs", feeInvalid && "border-expense")}
+                inputMode="decimal"
+                placeholder={String(feePct).replace(".", ",")}
+                value={feeInput}
+                onChange={(e) => onFeeInput(e.target.value)}
+                aria-label="Erken kapatma ücreti (%)"
+              />
+            </label>
+          </div>
+          <p className="text-[11px] leading-relaxed text-ink-3">
+            {type === "konut"
+              ? "Sabit faizli konut kredisinde banka en fazla %1 (kalan vade 36 aydan uzunsa %2) erken kapatma ücreti alabilir; değişken faizlide alamaz."
+              : type === "ticari"
+                ? "Ticari kredide erken kapatma ücreti sözleşmeye göre değişir; ücreti yukarıya yaz."
+                : "İhtiyaç ve taşıt kredisinde erken kapatmada ücret alınmaz."}{" "}
+            Tutar, taksit gününde kapatma içindir; arada kapatırsan o güne kadar işleyen faiz eklenir. Kesin tutarı
+            bankandan öğren.
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -573,7 +760,10 @@ function AddLoanSheet({
           <BankPicker value={bank} onChange={setBank} mine={[]} />
         </div>
 
-        <Field label="İlk taksit tarihi" hint="Sonraki taksitler her ay aynı gün yazılır (o gün olmayan ayda ayın son günü).">
+        <Field
+          label="İlk taksit tarihi"
+          hint="Sonraki taksitler her ay aynı gün yazılır (o gün olmayan ayda ayın son günü)."
+        >
           <DateField value={firstDue} onChange={setFirstDue} ariaLabel="İlk taksit tarihi" />
         </Field>
 

@@ -58,3 +58,42 @@ describe("taksit tarihleri", () => {
     expect(dueDates("2026-01-31", 2)).toEqual(["2026-01-31", "2026-02-28"]);
   });
 });
+
+describe("erken kapatma", () => {
+  it("faizden hesaplanan plan: kalan anapara + ücret; kazanç = kalan taksitler − kapatma", async () => {
+    const { earlyPayoff, remainingBalances } = await import("@/lib/loan");
+    const s = annuitySchedule(10_000_000, 3, 15, 15, 24);
+    const b = remainingBalances(s, 10_000_000, true)!;
+    const p = earlyPayoff(s, b, 10_000_000, 12, 0);
+    expect(p.principal).toBe(s.rows[11]!.remaining);
+    expect(p.fee).toBe(0);
+    expect(p.remainingPayments).toBe(s.rows.slice(12).reduce((n, r) => n + r.payment, 0));
+    expect(p.saving).toBe(p.remainingPayments - p.total);
+    expect(p.saving).toBeGreaterThan(0);
+    // Hiç taksit ödemeden: anaparanın tamamı
+    expect(earlyPayoff(s, b, 10_000_000, 0, 0).principal).toBe(10_000_000);
+    // Konut: ücret
+    const k = earlyPayoff(s, b, 10_000_000, 12, 1);
+    expect(k.fee).toBe(Math.round(p.principal / 100));
+    expect(k.total).toBe(p.principal + k.fee);
+  });
+
+  it("taksiti bilinen plan: anaparadan çıkarılan oranla kalan, faizden hesaplananla aynı", async () => {
+    const { remainingBalances } = await import("@/lib/loan");
+    const a = annuitySchedule(10_000_000, 3, 15, 15, 24);
+    const f = fixedSchedule(a.installment, 24, 10_000_000);
+    const b = remainingBalances(f, 10_000_000, false)!;
+    for (const i of [0, 5, 11, 22]) expect(Math.abs(b[i]! - a.rows[i]!.remaining)).toBeLessThan(200);
+    expect(b.at(-1)).toBe(0);
+    expect(remainingBalances(f, null, false)).toBeNull();
+    // Taksitler anaparayı karşılamıyorsa hesaplanmaz
+    expect(remainingBalances(fixedSchedule(100, 12, 10_000_000), 10_000_000, false)).toBeNull();
+  });
+
+  it("varsayılan ücret: yalnızca konutta, kalan vadeye göre %1 / %2", async () => {
+    const { defaultPayoffFeePct } = await import("@/lib/loan");
+    expect(defaultPayoffFeePct("ihtiyac", 100)).toBe(0);
+    expect(defaultPayoffFeePct("konut", 36)).toBe(1);
+    expect(defaultPayoffFeePct("konut", 37)).toBe(2);
+  });
+});

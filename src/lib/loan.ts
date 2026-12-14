@@ -116,3 +116,91 @@ export function dueDates(firstDue: string, months: number): string[] {
   const start = monthOf(firstDue);
   return Array.from({ length: months }, (_, i) => dateInMonth(addMonths(start, i), day));
 }
+
+// ─── Erken kapatma ──────────────────────────────────────────────────────
+
+/**
+ * Erken kapatma ücreti için varsayılan oran (%). Sabit faizli konut kredisinde yasal üst sınır uygulanır:
+ * kalan vade 36 ayı aşmıyorsa %1, aşıyorsa %2 (Konut Finansmanı Sözleşmeleri Yönetmeliği). İhtiyaç ve
+ * taşıt kredisinde (tüketici kredisi) erken ödemede ücret alınmaz; ticari kredide sözleşmeye bakılmalı.
+ */
+export function defaultPayoffFeePct(type: LoanType, remainingMonths: number): number {
+  if (type !== "konut") return 0;
+  return remainingMonths > 36 ? 2 : 1;
+}
+
+/**
+ * Sabit taksit ve anaparadan, vergiler dahil aylık efektif oran (ondalık; ör. 0.039).
+ * Taksitlerin toplamı anaparayı karşılamıyorsa null.
+ */
+export function impliedMonthlyRate(principal: number, installment: number, months: number): number | null {
+  if (principal <= 0 || installment <= 0 || installment * months < principal) return null;
+  const pv = (r: number) => (r === 0 ? installment * months : (installment * (1 - Math.pow(1 + r, -months))) / r);
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 100; i++) {
+    const mid = (lo + hi) / 2;
+    if (pv(mid) > principal) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * Her taksitten sonra kalan anapara (kuruş). Faizden hesaplanan planda doğrudan planın "kalan" değeri;
+ * taksiti bilinen planda anapara biliniyorsa kalan taksitlerin, vergili efektif orandan bugünkü değeri.
+ * Hesaplanamıyorsa null.
+ */
+export function remainingBalances(schedule: Schedule, principal: number | null, fromRate: boolean): number[] | null {
+  if (fromRate) return schedule.rows.map((r) => r.remaining);
+  if (!principal) return null;
+  const n = schedule.rows.length;
+  const r = impliedMonthlyRate(principal, schedule.installment, n);
+  if (r === null) return null;
+  return schedule.rows.map((row) => {
+    const left = n - row.no;
+    if (left === 0) return 0;
+    return Math.round(
+      r === 0 ? schedule.installment * left : (schedule.installment * (1 - Math.pow(1 + r, -left))) / r,
+    );
+  });
+}
+
+export type Payoff = {
+  /** Kaçıncı taksit ödendikten sonra kapatılıyor (0 = hiç taksit ödenmeden) */
+  afterNo: number;
+  /** Kalan anapara */
+  principal: number;
+  /** Erken kapatma ücreti */
+  fee: number;
+  /** Bankaya ödenecek toplam */
+  total: number;
+  /** Ödenmeyecek kalan taksitlerin toplamı */
+  remainingPayments: number;
+  /** Kazanç: kalan taksitler − kapatma tutarı (ödenmeyen faiz ve vergi) */
+  saving: number;
+};
+
+/**
+ * `afterNo`. taksit ödendikten sonra, bir sonraki taksit gününde kapatma tutarı. Taksit günleri arasında
+ * kapatılırsa banka o güne kadar işleyen faizi (ve vergisini) de ekler.
+ */
+export function earlyPayoff(
+  schedule: Schedule,
+  balances: number[],
+  principal: number,
+  afterNo: number,
+  feePct: number,
+): Payoff {
+  const remaining = afterNo === 0 ? principal : (balances[afterNo - 1] ?? 0);
+  const fee = Math.round((remaining * feePct) / 100);
+  const remainingPayments = schedule.rows.slice(afterNo).reduce((s, r) => s + r.payment, 0);
+  return {
+    afterNo,
+    principal: remaining,
+    fee,
+    total: remaining + fee,
+    remainingPayments,
+    saving: remainingPayments - remaining - fee,
+  };
+}
